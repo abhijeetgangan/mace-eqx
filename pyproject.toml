@@ -1,0 +1,72 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mace-eqx"
+version = "0.1.0"
+description = "MACE in Equinox using cuEquivariance JAX"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "cuequivariance @ git+https://github.com/NVIDIA/cuEquivariance.git@74c226eac39c3c46eff10c5c81549d6e87e01302#subdirectory=cuequivariance",
+    "cuequivariance-jax @ git+https://github.com/NVIDIA/cuEquivariance.git@74c226eac39c3c46eff10c5c81549d6e87e01302#subdirectory=cuequivariance_jax",
+    "equinox",
+    "jax",
+    "einops",
+    "numpy",
+    "optax",
+]
+
+[project.optional-dependencies]
+cuda = [
+    "cuequivariance-ops-jax-cu12",
+    "jax[cuda12]>=0.6.2",
+]
+train = [
+    "ase",
+    "ase-db-backends",
+    "cloudpickle",
+    "jraph",
+    "matscipy",
+    "pyyaml",
+    "tqdm",
+]
+test = ["pytest"]
+lint = [
+    "prek",
+    "ruff",
+    "ty",
+]
+dev = [
+    "pytest",
+    "prek",
+    "ruff",
+    "ty",
+    "cuequivariance-ops-jax-cu12",
+    "jax[cuda12]>=0.6.2",
+]
+
+[project.scripts]
+mace-eqx-train = "mace_eqx.train_cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["mace_eqx"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 99
+target-version = "py310"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+
+[tool.ty.environment]
+python-version = "3.10"
