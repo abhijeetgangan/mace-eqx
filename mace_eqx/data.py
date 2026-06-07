@@ -117,6 +117,32 @@ class IndexDataset(Dataset):
         return self.base._get_graph_dict(int(self.indices[idx]))
 
 
+def shard_dataset_by_process(
+    dataset: Dataset,
+    *,
+    process_index: int,
+    process_count: int,
+) -> IndexDataset:
+    """Shard a dataset into equal-length process slices.
+
+    The tail is dropped when `len(dataset)` is not divisible by `process_count`
+    so every process runs the same number of training batches and collectives.
+    """
+    if process_count < 1:
+        raise ValueError("process_count must be at least 1.")
+    if not 0 <= process_index < process_count:
+        raise ValueError("process_index must satisfy 0 <= process_index < process_count.")
+
+    usable_length = len(dataset) - (len(dataset) % process_count)
+    indices = np.arange(usable_length, dtype=int)[process_index::process_count]
+    if indices.size == 0:
+        raise ValueError(
+            f"Process shard is empty for dataset length {len(dataset)} and "
+            f"process_count {process_count}."
+        )
+    return IndexDataset(dataset, indices)
+
+
 class ConcatDataset(Dataset):
     def __init__(self, datasets: list[Dataset]):
         if not datasets:

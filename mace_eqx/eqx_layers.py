@@ -40,7 +40,7 @@ class MLP(eqx.Module):
         key: PRNG key used to initialize all dense weights.
     """
 
-    linears: list[Array]
+    linears: tuple[Array, ...]
     activation: Callable = eqx.field(static=True)
     output_activation: bool = eqx.field(static=True)
     layer_sizes: tuple[int, ...] = eqx.field(static=True)
@@ -62,10 +62,10 @@ class MLP(eqx.Module):
         self.precision = precision
 
         keys = jax.random.split(key, len(self.layer_sizes) - 1)
-        self.linears = [
+        self.linears = tuple(
             jax.random.normal(k, (in_dim, out_dim), dtype)
             for k, in_dim, out_dim in zip(keys, self.layer_sizes[:-1], self.layer_sizes[1:])
-        ]
+        )
 
     def __call__(self, x: Array) -> Array:  # [..., in] -> [..., out]
         for i, w in enumerate(self.linears):
@@ -107,7 +107,7 @@ class IrrepsLinear(eqx.Module):
     irreps_out: cue.Irreps = eqx.field(static=True)
     scale: float = eqx.field(static=True)
     precision: jax.lax.Precision | None = eqx.field(static=True)
-    _ir_map: dict[str, Irrep] = eqx.field(static=True)
+    _ir_map: tuple[tuple[str, Irrep], ...] = eqx.field(static=True)
 
     def __init__(
         self,
@@ -152,7 +152,7 @@ class IrrepsLinear(eqx.Module):
             weights[ir_key] = jax.random.normal(k, (mul_in, mul_out), dtype)
             ir_map[ir_key] = ir_in
         self.w = weights
-        self._ir_map = ir_map
+        self._ir_map = tuple(ir_map.items())
 
     # {ir: [..., mul_in, d]} -> {ir: [..., mul_out, d]}
     def __call__(self, x: dict[Irrep, Array]) -> dict[Irrep, Array]:
@@ -165,8 +165,9 @@ class IrrepsLinear(eqx.Module):
             ir: jnp.zeros(shape + (mul, ir.dim), dtype) for mul, ir in self.irreps_out
         }
 
+        ir_map = dict(self._ir_map)
         for key, w in self.w.items():
-            ir = self._ir_map[key]
+            ir = ir_map[key]
             y[ir] = (  # [..., mul_out, d]
                 jnp.einsum(
                     "uv,...ui->...vi",

@@ -14,7 +14,12 @@ from conftest import skip_if_kernel_unavailable, small_model
 cloudpickle = pytest.importorskip("cloudpickle")
 jraph = pytest.importorskip("jraph")
 
-from mace_eqx.data import DataLoader, Dataset, ParallelLoader  # noqa: E402
+from mace_eqx.data import (  # noqa: E402
+    DataLoader,
+    Dataset,
+    ParallelLoader,
+    shard_dataset_by_process,
+)
 from mace_eqx.jraph_utils import graph_targets, graphstuple_to_mace_batch  # noqa: E402
 from mace_eqx.train import (  # noqa: E402
     init_jraph_optimizer,
@@ -26,7 +31,13 @@ from mace_eqx.train import (  # noqa: E402
     train_jraph_step,
     update_ema_model,
 )
-from mace_eqx.train_cli import _replicate_for_devices, _write_jsonl  # noqa: E402
+from mace_eqx.train_cli import (  # noqa: E402
+    ProcessInfo,
+    _distributed_runtime_config,
+    _parse_local_device_ids,
+    _replicate_for_devices,
+    _write_jsonl,
+)
 
 
 def make_graph(
@@ -200,6 +211,35 @@ def test_dataloader_worker_mode_batches_graphs():
     assert batch.nodes["species"].shape[0] >= 4
 
 
+def test_shard_dataset_by_process_drops_tail_for_equal_work():
+    class TenGraphDataset(TinyGraphDataset):
+        def __len__(self) -> int:
+            return 10
+
+    dataset = TenGraphDataset()
+    shard0 = shard_dataset_by_process(dataset, process_index=0, process_count=3)
+    shard1 = shard_dataset_by_process(dataset, process_index=1, process_count=3)
+    shard2 = shard_dataset_by_process(dataset, process_index=2, process_count=3)
+
+    np.testing.assert_array_equal(shard0.indices, np.array([0, 3, 6]))
+    np.testing.assert_array_equal(shard1.indices, np.array([1, 4, 7]))
+    np.testing.assert_array_equal(shard2.indices, np.array([2, 5, 8]))
+
+
+def test_process_info_identifies_process_zero():
+    assert ProcessInfo(enabled=True, process_index=0, process_count=2).is_process_zero
+    assert not ProcessInfo(enabled=True, process_index=1, process_count=2).is_process_zero
+
+
+def test_distributed_runtime_config_helpers():
+    assert _distributed_runtime_config({}) == {"enabled": False}
+    config = {"distributed_runtime": {"enabled": True, "local_device_ids": "0,2"}}
+    assert _distributed_runtime_config(config) == config["distributed_runtime"]
+    assert _parse_local_device_ids("0,2") == [0, 2]
+    assert _parse_local_device_ids([1, 3]) == [1, 3]
+    assert _parse_local_device_ids(None) is None
+
+
 def test_parallel_loader_stacks_per_device_batches():
     num_devices = min(2, jax.local_device_count())
     loader = DataLoader(
@@ -277,7 +317,7 @@ def test_pmap_train_jraph_step_forced_two_cpu_devices():
         import jraph
         import numpy as np
         from conftest import small_model
-        from mace_eqx.train import init_jraph_optimizer, pmap_train_jraph_step
+        from mace_eqx.train import init_jraph_optimizer, pmap_train_jraph_step, train_jraph_step
         from mace_eqx.train_cli import _replicate_for_devices
 
         if jax.local_device_count() != 2:
@@ -304,6 +344,7 @@ def test_pmap_train_jraph_step_forced_two_cpu_devices():
         padded = next(jraph.dynamically_batch(iter([graph]), n_node=4, n_edge=3, n_graph=2))
         model = small_model()
         tx, opt_state = init_jraph_optimizer(model, learning_rate=1e-4)
+        _, _, single_loss, single_metrics = train_jraph_step(model, opt_state, padded, tx)
 
         try:
             model, ema_model, opt_state, loss, metrics = pmap_train_jraph_step(
@@ -332,6 +373,17 @@ def test_pmap_train_jraph_step_forced_two_cpu_devices():
         assert metrics["force_mae"].shape == (2,)
         assert jnp.all(jnp.isfinite(loss))
         assert jnp.all(jnp.isfinite(metrics["force_mae"]))
+        np.testing.assert_allclose(loss, jnp.repeat(single_loss[None], 2), rtol=1e-5)
+        np.testing.assert_allclose(
+            metrics["energy_mae_per_atom"],
+            jnp.repeat(single_metrics["energy_mae_per_atom"][None], 2),
+            rtol=1e-5,
+        )
+        np.testing.assert_allclose(
+            metrics["force_mae"],
+            jnp.repeat(single_metrics["force_mae"][None], 2),
+            rtol=1e-5,
+        )
         print("OK forced two CPU devices")
         """
     )

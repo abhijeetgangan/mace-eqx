@@ -268,6 +268,69 @@ def update_ema_model(
     return eqx.combine(ema_static, ema_params)
 
 
+def trainable_leaves(model: MACEModel) -> tuple[tuple[Array, ...], Any, Any]:
+    """Return trainable array leaves plus the structure needed to rebuild `model`."""
+    params, static = eqx.partition(model, eqx.is_inexact_array)
+    leaves, treedef = jax.tree.flatten(params)
+    return tuple(leaves), treedef, static
+
+
+def model_from_trainable_leaves(leaves: tuple[Array, ...], treedef: Any, static: Any) -> MACEModel:
+    """Rebuild a model from trainable array leaves returned by `trainable_leaves`."""
+    params = jax.tree.unflatten(treedef, leaves)
+    return eqx.combine(params, static)
+
+
+def make_pmap_train_jraph_leaves_step(treedef: Any, static: Any, tx: optax.GradientTransformation):
+    """Build a distributed-safe pmap step over trainable array leaves.
+
+    This avoids returning full Equinox/cuEquivariance static model metadata through
+    distributed pmap, which can contain non-hashable descriptor internals.
+    """
+
+    def step(
+        model_leaves: tuple[Array, ...],
+        ema_leaves: tuple[Array, ...],
+        opt_state: Any,
+        graph: Any,
+        step: int | Array,
+        energy_weight: float,
+        force_weight: float,
+        stress_weight: float,
+        loss_type: str,
+        ema_decay: float,
+    ):
+        def loss_from_leaves(model_leaves: tuple[Array, ...]):
+            model = model_from_trainable_leaves(model_leaves, treedef, static)
+            return jraph_loss_fn(
+                model, graph, energy_weight, force_weight, stress_weight, loss_type
+            )
+
+        (loss, metrics), grads = jax.value_and_grad(loss_from_leaves, has_aux=True)(model_leaves)
+        grads = jax.lax.pmean(grads, axis_name="device")
+        loss = jax.lax.pmean(loss, axis_name="device")
+        metrics = jax.tree.map(lambda value: jax.lax.pmean(value, axis_name="device"), metrics)
+        metrics["grad_norm"] = optax.global_norm(grads)
+        updates, opt_state = tx.update(grads, opt_state, model_leaves)
+        model_leaves = tuple(
+            jax.tree.map(lambda param, update: param + update, model_leaves, updates)
+        )
+
+        decay_value = jnp.minimum(ema_decay, (1 + step) / (10 + step))
+        ema_leaves = jax.tree.map(
+            lambda ema, cur: ema * decay_value + cur * (1.0 - decay_value),
+            ema_leaves,
+            model_leaves,
+        )
+        return model_leaves, ema_leaves, opt_state, loss, metrics
+
+    return jax.pmap(
+        step,
+        in_axes=(0, 0, 0, 0, None, None, None, None, None, None),
+        axis_name="device",
+    )
+
+
 @eqx.filter_jit
 def train_jraph_step(
     model: MACEModel,
