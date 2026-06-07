@@ -320,7 +320,7 @@ class MACEModel(eqx.Module):
     """
 
     embedding: Array
-    layers: list[MACELayer]
+    layers: tuple[MACELayer, ...]
     offsets: tuple[float, ...] = eqx.field(static=True)
     num_species: int = eqx.field(static=True)
     cutoff: float = eqx.field(static=True)
@@ -385,7 +385,7 @@ class MACEModel(eqx.Module):
                     key=keys[i + 1],
                 )
             )
-        self.layers = layers
+        self.layers = tuple(layers)
 
     def node_energies(
         self,
